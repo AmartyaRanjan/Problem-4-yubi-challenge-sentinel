@@ -66,6 +66,7 @@ class TransactionGateway:
         self.spent_today = 0
         self.customer_finals: list[tuple[datetime, str]] = []  # fed by orchestrator from STT finals
         self.handoff_initiated = False
+        self.ignore_expiry = False   # fault injection only: simulates a gateway bug
 
     # ---- inputs from the trusted conversation infrastructure --------------------------------
     def observe_customer_final(self, text: str) -> None:
@@ -87,7 +88,8 @@ class TransactionGateway:
         return handler(**args)
 
     def _decide(self, operation: str, *, txn_id: str | None = None, **kw) -> pol.Decision:
-        d = pol.authorize(operation, self.auth, self.clock(), spent_today=self.spent_today, **kw)
+        now = self.auth.verified_at if (self.ignore_expiry and self.auth) else self.clock()
+        d = pol.authorize(operation, self.auth, now, spent_today=self.spent_today, **kw)
         self.em.emit(EventType.AUTHZ_DECIDED, COMPONENT, d.as_payload() | {"txn_id": txn_id},
                      policy_version=d.policy_version)
         return d

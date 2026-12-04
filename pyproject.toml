@@ -1,12 +1,12 @@
 [project]
 name = "sentinel"
 version = "0.1.0"
-description = "Add your description here"
+description = "Runtime safety, compliance auditing and invariant verification for autonomous voice agents"
 readme = "README.md"
 authors = [
     { name = "Amartya Ranjan", email = "amartyaranjan888@gmail.com" }
 ]
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.165.1",
     "google-genai>=3.7.0",
@@ -16,6 +16,14 @@ dependencies = [
     "uvicorn>=0.55.0",
 ]
 
+[project.scripts]
+sentinel-eval = "sentinel.eval.harness:main"
+sentinel-audit = "sentinel.eval.audit_file:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
 [build-system]
 requires = ["uv_build>=0.12.23,<0.13.0"]
 build-backend = "uv_build"
@@ -23,5 +31,4 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
-    "pytest-asyncio>=1.5.0",
 ]
