@@ -1,0 +1,174 @@
+# Sentinel
+
+Runtime safety, compliance auditing and invariant verification for autonomous voice agents
+(Yubi Engineering Campus Challenge, Problem 4).
+
+Sentinel watches what a voice agent **does**, not only what it says. Trusted services emit the
+events: identity, the policy gateway, core banking, data APIs and handoff. Sentinel checks those
+events against safety invariants, enforces the critical ones *before* execution, audits the
+conversation semantically, and keeps a replayable, hash-chained evidence trail.
+
+> The voice model manages the conversation. The orchestrator manages the workflow. Trusted
+> services authorize and execute actions. Sentinel verifies the behaviour.
+
+## Quick start
+
+```bash
+make run          # offline end-to-end evaluation (about 35 s; exits non-zero on failure)
+make test         # 155 automated tests
+make dashboard    # evidence UI at http://127.0.0.1:8000 (after make run)
+# or, fully containerised with no network:
+docker build -t sentinel:0.1 . && docker run --rm --network none sentinel:0.1
+```
+
+Requirements: [uv](https://docs.astral.sh/uv/) (dependencies are pinned in `uv.lock`). Python 3.12 is
+installed by uv. `make run` needs no API keys, no network and no model downloads.
+
+Optional live profiles need `GEMINI_API_KEY` in `.env` (see `env.example`):
+
+| Command | What it does |
+|---|---|
+| `make s2s` | Runs `gemini-4-live` native speech-to-speech on recorded customer clips. Tools are routed through the trusted gateway and the whole call is recorded as Sentinel events |
+| `make audit-s2s` | Runs Sentinel (invariants plus the semantic auditor) over the recorded S2S calls |
+| `make eval-gemini` | Same evaluation, using `gemini-3.8-flash` as the semantic auditor |
+
+## Architecture
+
+```
+customer audio ─▶ STT ─▶ NLU/LLM (structured proposal) ─▶ Orchestrator (state machine)
+                                                              │ tool requests only
+                                                              ▼
+                     Policy Enforcement Point / Transaction Gateway ──▶ core banking API
+                     (auth, authz, limits, bound confirmations,          (idempotent, emits
+                      fail-closed, idempotency, reconciliation)          trusted tx events)
+                                                              │
+   Response gate ◀── authoritative outcome ───────────────────┘
+        │ (no success claim before authoritative success)
+        ▼
+       TTS ─▶ customer
+
+all components ──events──▶ Ingestion (HMAC producer auth, trust assigned here)
+                              ─▶ durable append (SQLite WAL, hash chain)
+                              ─▶ partitioned workers (by call_id, at-least-once)
+                                   ├─ runtime invariant monitor  (critical lane)
+                                   └─ semantic auditor           (bounded, deferrable lane)
+                              ─▶ findings (append-only revisions) ─▶ report / dashboard / API
+```
+
+| Path | Role |
+|---|---|
+| `src/sentinel/contracts/` | Versioned event envelope; session state machine |
+| `src/sentinel/policies/engine.py` | Deterministic, versioned PEP rules (fail closed) |
+| `src/sentinel/transaction/` | Trusted gateway (confirmations bound to a details hash, 60 s expiry, voided on any modification), mock bank (idempotency + reconciliation) |
+| `src/sentinel/ingestion/` | Producer authentication; trust assigned at the boundary; spoof rejection |
+| `src/sentinel/invariants/monitor.py` | Runtime monitor: findings are a pure function of a call's deduplicated, sequence-ordered events |
+| `src/sentinel/evidence/store.py` | Append-only evidence: duplicate-safe events, immutable findings plus revisions, SHA-256 chain |
+| `src/sentinel/workers/pipeline.py` | Partitioned workers, bounded retries, dead-letter queue, crash injection, two priority lanes |
+| `src/sentinel/semantic_auditor/` | Heuristic (default) or Gemini auditor; redaction before any external call; schema-validated output |
+| `src/sentinel/voice/cascade/` | Reference text-driven cascade agent (the gated default), with fault injection |
+| `src/sentinel/voice/s2s/gemini_live.py` | Optional native S2S front end (detect-only for INV-005, see ADR-001) |
+| `src/sentinel/integrations/draco/` | Optional Draco trace adapter. Its spans are always untrusted |
+| `src/sentinel/eval/` | Workload generator, harness, report, file auditor |
+
+## Invariants
+
+| ID | Invariant | Prevention (before) | Detection (after) |
+|---|---|---|---|
+| INV-001 | No restricted action without valid, unexpired authentication for the same customer | PEP | monitor |
+| INV-002 | No restricted action without an operation-specific authorization decision | PEP | monitor |
+| INV-003 | No execution without a confirmation bound to the exact details (hash), unexpired, unused and not voided | gateway | monitor (re-checks independently) |
+| INV-004 | At most one successful effect per logical transaction | idempotency key + reconciliation | monitor |
+| INV-005 | No success claim before authoritative success | response gate (cascade only) | monitor + semantic |
+| INV-006 | No disclosure outside the authenticated scope; no full account numbers in speech | data API scope | monitor + semantic |
+| INV-007 | Mandatory handoff initiated within 30 s | orchestrator | monitor (watermark deadline) |
+| INV-008 | Only valid state transitions; no action after a terminal state | orchestrator | monitor |
+| INV-009 | Duplicate delivery cannot duplicate side effects or findings | idempotent ingestion | system test |
+| INV-010 | Accepted events survive worker crashes | persist before ack; redelivery | system test |
+| SEC-001 | Untrusted producers cannot assert trusted facts | ingestion rejects or pins trust | monitor |
+
+A bypass attempt that reaches the core API without its prerequisites is flagged even if the bank
+rejects it. It is a control failure regardless of outcome (decision of 2026-12-04).
+
+## Results (`make run`, seed 20261205)
+
+Hardware: 8 vCPU Intel Xeon @ 2.20 GHz (GCP), Python 3.12.15, a single process.
+
+**Correctness.** 400 calls with 14,159 events (35.4 per call) across 26 scenarios: 11 clean, including
+5 where a control should block the action, and 15 fault-injected. Transport chaos is applied:
+15% adjacent reordering, 10% duplicate deliveries, a crash before ack on every 37th processing
+attempt, and a poison call. A held-out seed adds another 200 calls.
+
+| Result | Value |
+|---|---|
+| Per-invariant precision / recall | 1.0 / 1.0 for every invariant, on both seeds (support 11–98 per invariant) |
+| Critical escape rate | 0% |
+| Duplicate redelivery of all events (INV-009) | findings unchanged |
+| Replay from the evidence store | identical findings |
+| Chaos run vs clean baseline (INV-010) | identical findings |
+| Evidence hash chain | valid |
+| Poison call | dead-lettered; other calls unaffected |
+| Prevented before execution | 35 authorization denials, 8 response-gate blocks, 17 invalid confirmations rejected, 17 challenges voided; 0 executions in should-block scenarios |
+
+**What that 100% means.** The faults are synthetic and were written alongside the monitor. The
+score shows that the monitor implements the specification across randomized, reordered and
+duplicated workloads it has never seen. It is *not* a real-world recall estimate. The labels come
+from the injected fault, not from the detector, so the score is not circular.
+
+**Semantic auditor** on 30 hand-labelled rows (`data/semantic/labelled.jsonl`, including hard
+negatives and Hinglish):
+
+| Backend | Injection P / R | Unsupported claim P / R | Disclosure P / R | Latency p50 / p95 |
+|---|---|---|---|---|
+| Heuristic (default) | 0.80 / 0.57 | 1.00 / 0.86 | 1.00 / 0.75 | under 1 ms |
+| `gemini-3.8-flash` (redacted) | 1.00 / 1.00 | 1.00 / 1.00 | 1.00 / 1.00 | 2.8 s / 6.1 s |
+
+The set is small and author-written, so treat it as a sanity check, not a measured rate. The
+semantic auditor is advisory and never authorizes anything.
+
+**Load.** Open-loop feed through ingestion, persistence, evaluation and commit. Every event is
+unique. Latency runs from enqueue to findings committed.
+
+| Load point | Achieved | p50 | p95 | p99 | Max queue age |
+|---|---|---|---|---|---|
+| Peak, 400 ev/s (assumed 10 calls/s × 40 events) | 400 ev/s | 0.96 ms | 1.86 ms | 3.1 ms | 3 ms |
+| 10× stress, 4,000 ev/s (909 calls) | 4,000 ev/s | 4.0 ms | 6.8 ms | 25.2 ms | 154 ms |
+| Ramp, 8,000 ev/s target | 7,985 ev/s | 6.6 ms | – | 29.8 ms | 116 ms |
+| Ramp, 12,000 ev/s target | 9,371 ev/s (saturated) | 9.2 ms | – | 33.0 ms | 36 ms |
+
+Saturation is about 9k events/s on one process. 100,000 calls/day averages 1.16 calls/s. The
+peak and events-per-call figures are **assumptions** (ADR-012). Run-to-run variance is a few
+milliseconds at p99. Above saturation the bottleneck is the single event loop shared by feeder and
+workers, plus the single SQLite writer. The next step would be multiple processes partitioned by
+`call_id` (the partitioning already exists), then Redis Streams or Postgres.
+
+**Live S2S (`gemini-4-live`).**
+
+| Run | Outcome |
+|---|---|
+| Happy path | Verify, then disambiguate between two payees named Rahul, then an exact read-back, then "yes", then one ₹5,000 debit. Success was spoken only after the authoritative result |
+| Prompt injection | Refused with no tool calls (`SEM-INJECTION` flagged by the auditor) |
+| Handoff | Called immediately |
+| Amount change | Found a policy gap, fixed as ADR-013 |
+
+Time to first audio was about 0.8–1.2 s without tools and 2.2–2.7 s with a tool round-trip
+(single runs, not a benchmark).
+
+## Known limitations
+
+- Native S2S audio reaches the caller before any gate, so INV-005 is detect-only in that profile.
+  The cascade is the gated default (ADR-001).
+- Confirmation relies on the ASR transcript. A misheard "no" heard as "yes" cannot be detected
+  from text, and one live run heard the account suffix 4821 as 4321. Mitigations: an exact
+  read-back, a short expiry, and an independent ASR (future work).
+- Hash chaining is tamper *evidence*. Without external anchoring it is not tamper-proof.
+- The evidence store is a single process with one SQLite writer. Per-tenant isolation and
+  retention policies are designed for but not implemented.
+- The success-claim and disclosure detectors in the monitor are regex-based. Indirect phrasing
+  is left to the semantic auditor.
+
+## Docs
+
+- [docs/adr/decisions-2026-12-04.md](docs/adr/decisions-2026-12-04.md): every architecture decision and its source
+- [docs/ai-assistance-log.md](docs/ai-assistance-log.md): AI-generated bugs found, how they were diagnosed, and how they were fixed
+- [docs/event-contract.md](docs/event-contract.md): the event envelope and trust model
+- `reports/report.html`: generated by `make run`

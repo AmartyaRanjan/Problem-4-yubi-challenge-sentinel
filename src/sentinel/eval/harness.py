@@ -252,9 +252,22 @@ async def load_point(calls: list[GeneratedCall], rate_eps: float, duration_s: fl
     pipe = Pipeline(store, partitions=8, run_id=f"load-{int(rate_eps)}")
     ing = Ingestor(store, reg, on_accept=pipe.submit, run_id=pipe.run_id)
     spoofed = set().union(*(c.spoofed_event_ids for c in calls))
-    stream = [e for c in calls for e in c.events]
+    base = [e for c in calls for e in c.events]
     need = int(rate_eps * duration_s)
-    stream = (stream * (need // len(stream) + 1))[:need]
+    # Every cycle gets fresh call_id/event_id so the benchmark measures real work, not cheap
+    # duplicate drops (AI audit log #4). Spoofed events keep being rejected (no credential).
+    stream: list[Event] = []
+    cycle = 0
+    while len(stream) < need:
+        for e in base:
+            if cycle:
+                ne = e.model_copy(update={"event_id": f"{e.event_id}_r{cycle}", "call_id": f"{e.call_id}_r{cycle}"})
+                if e.event_id in spoofed:
+                    spoofed.add(ne.event_id)
+                e = ne
+            stream.append(e)
+        cycle += 1
+    stream = stream[:need]
     pipe.start()
     tick = 0.05
     per_tick = max(1, int(rate_eps * tick))
@@ -278,6 +291,7 @@ async def load_point(calls: list[GeneratedCall], rate_eps: float, duration_s: fl
     await pipe.stop()
     lat = pipe.stats.latencies_ms
     return {"target_events_per_s": rate_eps, "events": len(stream), "unique_events_stored": store.count("events"),
+            "calls": len({e.call_id for e in stream}),
             "feed_seconds": round(feed_s, 2), "drain_seconds": round(total_s - feed_s, 2),
             "achieved_events_per_s": round(len(stream) / total_s, 1),
             "ingest_ms_per_event_p50": pct(ingest_lat, 50), "ingest_ms_per_event_p99": pct(ingest_lat, 99),

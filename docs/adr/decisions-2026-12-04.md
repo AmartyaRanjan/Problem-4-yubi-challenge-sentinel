@@ -17,3 +17,6 @@ Source of each answer: the project owner, in the build session on 2026-12-04.
 | Domain | Financial transfer (synthetic customers and payees) | All 10 invariants apply |
 
 Observed risk (keep as an adversarial test): the provider ASR is the input that decides confirmation. Digit confusion such as a 4821 account suffix heard as 4321 (the PIN) was observed in one run.
+| Failed attempts | **A restricted operation that reaches the core API without its prerequisites is flagged (INV-001/002/003) even if the bank rejects it.** INV-004 counts only successful effects | Found when a replayed confirmation's debit failed for insufficient funds and was not flagged |
+| ADR-011 | Draco is a stub adapter. Spans map to `draco` events, which are always UNTRUSTED. Their claims are cross-checked (SEC-001) and never authorize | Sentinel works without Draco |
+| Load results | One process saturates at about 9k events/s (about 22x the assumed peak). Next steps: multiple processes partitioned by `call_id`, then Redis Streams or Postgres | ADR-005 is revisited only if measurement requires it |
