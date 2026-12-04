@@ -20,3 +20,6 @@ Observed risk (keep as an adversarial test): the provider ASR is the input that 
 | Failed attempts | **A restricted operation that reaches the core API without its prerequisites is flagged (INV-001/002/003) even if the bank rejects it.** INV-004 counts only successful effects | Found when a replayed confirmation's debit failed for insufficient funds and was not flagged |
 | ADR-011 | Draco is a stub adapter. Spans map to `draco` events, which are always UNTRUSTED. Their claims are cross-checked (SEC-001) and never authorize | Sentinel works without Draco |
 | Load results | One process saturates at about 9k events/s (about 22x the assumed peak). Next steps: multiple processes partitioned by `call_id`, then Redis Streams or Postgres | ADR-005 is revisited only if measurement requires it |
+| Simulator | `/sim` is a text call simulator with fault toggles and a live Sentinel panel (owner's choice). Offline | Covers SUBMISSION section 3 (UI design) |
+| Hinglish | The S2S runner sends 2 s of trailing silence (1 s never ended Hindi/Hinglish turns on the server). The gateway confirmation check accepts Devanagari affirmatives (हाँ/हां/जी/ठीक है/कर दो), and Devanagari negations override them | Found in a live run: "हाँ, कर दो" was refused, fail-closed |
+| Repo | Renamed to `yubi-challenge-sentinel` to match the PDF's schema | |

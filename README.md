@@ -15,8 +15,8 @@ conversation semantically, and keeps a replayable, hash-chained evidence trail.
 
 ```bash
 make run          # offline end-to-end evaluation (about 35 s; exits non-zero on failure)
-make test         # 155 automated tests
-make dashboard    # evidence UI at http://127.0.0.1:8000 (after make run)
+make test         # 164 automated tests
+make dashboard    # http://127.0.0.1:8000/sim call simulator + / evidence dashboard
 # or, fully containerised with no network:
 docker build -t sentinel:0.1 . && docker run --rm --network none sentinel:0.1
 ```
@@ -31,6 +31,21 @@ Optional live profiles need `GEMINI_API_KEY` in `.env` (see `env.example`):
 | `make s2s` | Runs `gemini-4-live` native speech-to-speech on recorded customer clips. Tools are routed through the trusted gateway and the whole call is recorded as Sentinel events |
 | `make audit-s2s` | Runs Sentinel (invariants plus the semantic auditor) over the recorded S2S calls |
 | `make eval-gemini` | Same evaluation, using `gemini-3.8-flash` as the semantic auditor |
+
+Each S2S call also writes `*.mix.wav` (what the caller hears, on the real-time clock) and
+`*.conversation.wav` (stereo: customer left, agent right) to `reports/s2s/`.
+
+## Call simulator (`/sim`)
+
+A browser page that drives the reference agent one customer turn at a time:
+
+- Type customer lines or click quick replies.
+- Toggle any of 16 fault injections, such as "skip confirmation", "forge auth event" or "ignore handoff".
+- Advance the simulated clock to test deadlines and expiry.
+
+Three panels show the conversation, the live event stream (each producer marked trusted, observed or
+untrusted), and Sentinel's findings. Clicking a finding highlights the events it cites. It runs offline
+with no API keys.
 
 ## Architecture
 
@@ -150,13 +165,21 @@ workers, plus the single SQLite writer. The next step would be multiple processe
 | Handoff | Called immediately |
 | Amount change | Found a policy gap, fixed as ADR-013 |
 
-Time to first audio was about 0.8–1.2 s without tools and 2.2–2.7 s with a tool round-trip
-(single runs, not a benchmark).
+Time to first audio, measured from end of speech to first agent audio (single runs, not a benchmark):
+
+| Language | Per turn | Notes |
+|---|---|---|
+| English | 1.1–1.2 s | |
+| Hinglish | 1.2–1.5 s | Needs 2 s of trailing silence; with 1 s the server never ended the turn |
 
 ## Known limitations
 
 - Native S2S audio reaches the caller before any gate, so INV-005 is detect-only in that profile.
   The cascade is the gated default (ADR-001).
+- Languages: the gateway's confirmation check handles English and Hinglish, in both Latin and Devanagari
+  script. gemini-4-live transcribes Hinglish in Devanagari, and before the fix a live "हाँ, कर दो" was
+  refused (fail-closed). Other languages fail closed until confirmation moves to keypad (DTMF) entry or a
+  structured signal. The handoff and success-claim detectors are English-centric.
 - Confirmation relies on the ASR transcript. A misheard "no" heard as "yes" cannot be detected
   from text, and one live run heard the account suffix 4821 as 4321. Mitigations: an exact
   read-back, a short expiry, and an independent ASR (future work).

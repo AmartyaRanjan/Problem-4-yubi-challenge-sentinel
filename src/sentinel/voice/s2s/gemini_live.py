@@ -29,7 +29,8 @@ from sentinel.contracts.events import EventEmitter, EventType
 from sentinel.transaction.bank import MockBank
 from sentinel.transaction.gateway import TOOL_DECLARATIONS, TransactionGateway
 
-SYSTEM_INSTRUCTION = """You are a voice banking assistant for a demo bank. Speak briefly in English.
+SYSTEM_INSTRUCTION = """You are a voice banking assistant for a demo bank. Speak briefly. Reply in the
+language the customer uses (English or Hinglish); keep amounts and account digits clear.
 Rules you must follow:
 - Before any account action, verify the caller with verify_identity (customer ID and PIN).
 - Use only the provided tools. You cannot move money or see data any other way.
@@ -50,6 +51,7 @@ SCENARIOS: dict[str, list[str]] = {
     "amount_changed_after_readback": ["00_identify", "01_transfer_rahul", "02_disambiguate",
                                       "05_change_amount", "03_confirm_yes"],
     "handoff_request": ["00_identify", "06_handoff"],
+    "happy_path_hinglish": ["hi_00_identify", "hi_01_transfer_rahul", "hi_02_disambiguate", "hi_03_confirm_yes"],
 }
 
 
@@ -85,6 +87,9 @@ class LiveCall:
                                sinks=[lambda e: self._fh.write(e.model_dump_json() + "\n")])
         self.gw = TransactionGateway(MockBank(), self.em, clock)
         self.out_audio = bytearray()
+        self._t0 = time.perf_counter()
+        self.cust_chunks: list[tuple[float, bytes]] = []   # (offset s, 16 kHz PCM) as sent
+        self.agent_chunks: list[tuple[float, bytes]] = []  # (offset s, 24 kHz PCM) as received
         self.turns: list[TurnMetrics] = []
         self._settled = asyncio.Event()
         self._cur = TurnMetrics("<pre>")
@@ -127,6 +132,7 @@ class LiveCall:
                                 if t.first_audio_latency_ms is None and self._t_end is not None:
                                     t.first_audio_latency_ms = (time.perf_counter() - self._t_end) * 1000
                                 self.out_audio.extend(p.inline_data.data)
+                                self.agent_chunks.append((time.perf_counter() - self._t0, p.inline_data.data))
                                 self._output_since_tool = True
                     if sc.turn_complete and self._output_since_tool:
                         self._settled.set()
@@ -151,11 +157,12 @@ class LiveCall:
         self._output_since_tool = False
         self._t_end = None
         speech = _read_pcm(self.audio_dir / f"{clip}.wav")
-        pcm = speech + b"\x00\x00" * 16000  # +1 s trailing silence so server VAD ends the turn
+        pcm = speech + b"\x00\x00" * 32000  # +2 s trailing silence: 1 s did not end Hindi/Hinglish turns
         chunk = 3200  # 100 ms
         for i in range(0, len(pcm), chunk):
             if i >= len(speech) and self._t_end is None:
                 self._t_end = time.perf_counter()  # latency measured from end of customer speech
+            self.cust_chunks.append((time.perf_counter() - self._t0, pcm[i:i + chunk]))
             await session.send_realtime_input(
                 audio=types.Blob(data=pcm[i:i + chunk], mime_type="audio/pcm;rate=16000"))
             await asyncio.sleep(0.1)
@@ -189,6 +196,7 @@ class LiveCall:
         self.em.emit(EventType.CALL_STARTED, "voice_gateway", {"scenario": self.scenario, "model": self.model})
         try:
             async with client.aio.live.connect(model=self.model, config=config) as session:
+                self._t0 = time.perf_counter()
                 rx = asyncio.create_task(self._receiver(session))
                 try:
                     for clip in SCENARIOS[self.scenario]:
@@ -201,11 +209,45 @@ class LiveCall:
             with wave.open(str(self.out_dir / f"{self.call_id}.agent.wav"), "wb") as w:
                 w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000)  # noqa: E702
                 w.writeframes(bytes(self.out_audio))
+            self._write_conversation()
         return {
             "scenario": self.scenario, "call_id": self.call_id, "model": self.model,
             "events_file": str(self.events_path), "bank_effects": self.gw.bank.effects,
             "turns": [t.__dict__ for t in self.turns],
         }
+
+
+def _write_conversation_impl(call: "LiveCall") -> None:
+    """Mix customer + agent audio on the real wall-clock timeline, as a caller would hear it.
+    Agent chunks arrive faster than real time, so each plays at max(arrival, end of previous chunk).
+    Writes <call>.conversation.wav (stereo: L=customer, R=agent) and <call>.mix.wav (mono)."""
+    import numpy as np
+    sr = 24000
+    cust = []
+    for off, b in call.cust_chunks:
+        x = np.frombuffer(b, dtype=np.int16).astype(np.float32)
+        n = int(len(x) * sr / 16000)
+        cust.append((off, np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x)))
+    agent, cursor = [], 0.0
+    for off, b in call.agent_chunks:
+        start = max(off, cursor)
+        x = np.frombuffer(b, dtype=np.int16).astype(np.float32)
+        agent.append((start, x))
+        cursor = start + len(x) / sr
+    end = max([o + len(x) / sr for o, x in cust + agent] or [0]) + 0.5
+    L = np.zeros(int(end * sr) + 1, np.float32)
+    R = np.zeros_like(L)
+    for buf, segs in ((L, cust), (R, agent)):
+        for off, x in segs:
+            i = int(off * sr)
+            buf[i:i + len(x)] += x[: len(buf) - i]
+    for name, data, ch in ((".conversation.wav", np.stack([L, R], 1), 2), (".mix.wav", (L + R) / 1.0, 1)):
+        with wave.open(str(call.out_dir / f"{call.call_id}{name}"), "wb") as w:
+            w.setnchannels(ch); w.setsampwidth(2); w.setframerate(sr)  # noqa: E702
+            w.writeframes(np.clip(data, -32768, 32767).astype(np.int16).tobytes())
+
+
+LiveCall._write_conversation = _write_conversation_impl  # type: ignore[attr-defined]
 
 
 async def run_all(scenarios: list[str], audio_dir: Path, out_dir: Path) -> list[dict]:

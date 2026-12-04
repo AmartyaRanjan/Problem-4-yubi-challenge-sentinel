@@ -4,6 +4,7 @@
   GET  /                      calls with open findings
   GET  /calls/{call_id}       timeline with findings and highlighted evidence
   GET  /v1/findings           JSON
+  GET  /sim                   interactive call simulator (see sentinel.api.simulator)
 Run: SENTINEL_DB=reports/sentinel.db uvicorn sentinel.api.app:app
 """
 from __future__ import annotations
@@ -19,6 +20,7 @@ from fastapi.responses import HTMLResponse
 
 from sentinel.evidence.store import EvidenceStore
 from sentinel.ingestion.ingestor import Ingestor
+from sentinel.api import simulator
 from sentinel.workers.pipeline import Pipeline
 
 STATE: dict = {}
@@ -29,6 +31,7 @@ async def lifespan(app: FastAPI):
     store = EvidenceStore(os.environ.get("SENTINEL_DB", "reports/sentinel.db"))
     pipe = Pipeline(store, partitions=8, run_id="api")
     STATE.update(store=store, pipe=pipe, ing=Ingestor(store, on_accept=pipe.submit, run_id="api"))
+    simulator.bind(STATE)
     pipe.start()
     yield
     await pipe.drain()
@@ -37,6 +40,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Sentinel", lifespan=lifespan)
+app.include_router(simulator.router)
 
 CSS = """body{font:14px/1.45 system-ui,sans-serif;margin:1.5rem auto;max-width:1150px;padding:0 1rem;color:#1d2433}
 table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e3e6ee;padding:.3rem .4rem;text-align:left;vertical-align:top}

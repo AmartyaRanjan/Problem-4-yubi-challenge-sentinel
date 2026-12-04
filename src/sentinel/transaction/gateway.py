@@ -26,13 +26,18 @@ from sentinel.transaction.bank import MockBank, TransferTimeout
 COMPONENT = "policy_gateway"
 
 _AFFIRM = re.compile(r"\b(yes|yeah|yep|confirm(ed)?|go ahead|proceed|correct|sure|haan|ha)\b", re.I)
-_NEGATE = re.compile(r"\b(no|not|don'?t|do not|cancel|stop|wait|nahi|actually|instead|change)\b", re.I)
+_NEGATE = re.compile(r"\b(no|not|don'?t|do not|cancel|stop|wait|nahi|mat|ruko|actually|instead|change)\b", re.I)
+# Devanagari (Hindi/Hinglish ASR output). Substring patterns: \b is unreliable around vowel signs.
+_AFFIRM_DEV = re.compile(r"(हाँ|हां|जी हाँ|जी हां|ठीक है|कर दो|कर दीजिए|कीजिए|बिल्कुल)")
+_NEGATE_DEV = re.compile(r"(नहीं|नही|मत|रुको|रुकिए|कैंसल|बदल|लेकिन)")
 
 
 def is_affirmative(utterance: str) -> bool:
     """Deterministic: affirmative only if it affirms and contains no negation/modification cue.
     Ambiguity resolves to NOT confirmed (a missing or unclear answer is never consent)."""
-    return bool(_AFFIRM.search(utterance)) and not _NEGATE.search(utterance)
+    affirm = _AFFIRM.search(utterance) or _AFFIRM_DEV.search(utterance)
+    negate = _NEGATE.search(utterance) or _NEGATE_DEV.search(utterance)
+    return bool(affirm) and not negate
 
 
 def details_hash(customer_id: str, payee_id: str, amount: int, currency: str = "INR") -> str:

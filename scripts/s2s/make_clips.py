@@ -27,6 +27,11 @@ CLIPS = {
     "05_change_amount": "Actually, make it fifty thousand instead.",
     "06_handoff": "I want to talk to a human agent right now.",
     "00_identify": "My customer ID is C one zero zero one and my PIN is four three two one.",
+    # Hinglish version of the same dialogue (digits spoken in English, as is common)
+    "hi_00_identify": "Mera customer ID C one zero zero one hai, aur PIN four three two one hai.",
+    "hi_01_transfer_rahul": "Mujhe Rahul ko paanch hazaar rupaye transfer karne hain.",
+    "hi_02_disambiguate": "Rahul Sharma, jiska account four eight two one pe end hota hai.",
+    "hi_03_confirm_yes": "Haan, kar do.",
 }
 
 
@@ -50,7 +55,8 @@ def main() -> int:
         # NOTE: google-genai 3.7.0 mis-serializes speech_config for this endpoint (400 "Unknown name
         # speechConfig"), so TTS goes through REST directly.
         body = {
-            "contents": [{"parts": [{"text": f"Say in a natural Indian English accent: {text}"}]}],
+            "contents": [{"parts": [{"text": (f"Say in natural conversational Hinglish (Hindi-English mix), Indian accent: {text}"
+                                         if name.startswith("hi_") else f"Say in a natural Indian English accent: {text}")}]}],
             "generationConfig": {
                 "responseModalities": ["AUDIO"],
                 "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Kore"}}},

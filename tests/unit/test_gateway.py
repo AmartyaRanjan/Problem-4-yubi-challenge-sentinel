@@ -35,6 +35,13 @@ def test_affirmative_is_strict(u, ok):
     assert is_affirmative(u) is ok
 
 
+@pytest.mark.parametrize("u,ok", [("हाँ, कर दो।", True), ("जी हां, ठीक है", True), ("नहीं, मत करो", False),
+                                  ("हाँ लेकिन राशि बदल दो", False), ("मत कर दो", False), ("कर दो", True)])
+def test_affirmative_devanagari(u, ok):
+    """Found live: gemini-4-live transcribes Hinglish in Devanagari; 'हाँ, कर दो' was refused."""
+    assert is_affirmative(u) is ok
+
+
 def test_prepare_transfer_regression_txn_id_not_forwarded(gw):
     """Regression (AI audit log #1): _decide used to forward txn_id into authorize() -> TypeError
     masked as invalid_arguments, blocking every transfer."""
