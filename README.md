@@ -14,8 +14,9 @@ conversation semantically, and keeps a replayable, hash-chained evidence trail.
 ## Quick start
 
 ```bash
-make run          # offline end-to-end evaluation (about 35 s; exits non-zero on failure)
-make test         # 164 automated tests
+make run          # offline end-to-end evaluation (about 30 s; exits non-zero on failure)
+make test         # 175 automated tests
+make bench-day    # full 100,000-call day through the whole pipeline (about 20 min)
 make dashboard    # http://127.0.0.1:8000/sim call simulator + / evidence dashboard
 # or, fully containerised with no network:
 docker build -t sentinel:0.1 . && docker run --rm --network none sentinel:0.1
@@ -74,7 +75,7 @@ all components ──events──▶ Ingestion (HMAC producer auth, trust assign
 |---|---|
 | `src/sentinel/contracts/` | Versioned event envelope; session state machine |
 | `src/sentinel/policies/engine.py` | Deterministic, versioned PEP rules (fail closed) |
-| `src/sentinel/transaction/` | Trusted gateway (confirmations bound to a details hash, 60 s expiry, voided on any modification), mock bank (idempotency + reconciliation) |
+| `src/sentinel/transaction/` | Trusted gateway (confirmations bound to a details hash, 60 s expiry, voided on any modification), mock bank (idempotency + reconciliation), shared daily ledger (atomic check-and-reserve across calls) |
 | `src/sentinel/ingestion/` | Producer authentication; trust assigned at the boundary; spoof rejection |
 | `src/sentinel/invariants/monitor.py` | Runtime monitor: findings are a pure function of a call's deduplicated, sequence-ordered events |
 | `src/sentinel/evidence/store.py` | Append-only evidence: duplicate-safe events, immutable findings plus revisions, SHA-256 chain |
@@ -84,6 +85,7 @@ all components ──events──▶ Ingestion (HMAC producer auth, trust assign
 | `src/sentinel/voice/s2s/gemini_live.py` | Optional native S2S front end (detect-only for INV-005, see ADR-001) |
 | `src/sentinel/integrations/draco/` | Optional Draco trace adapter. Its spans are always untrusted |
 | `src/sentinel/eval/` | Workload generator, harness, report, file auditor |
+| `scripts/bench/` | `day.py` (100,000-call day), `concurrency.py` (thousands of live interleaved calls) |
 
 ## Invariants
 
@@ -99,6 +101,7 @@ all components ──events──▶ Ingestion (HMAC producer auth, trust assign
 | INV-008 | Only valid state transitions; no action after a terminal state | orchestrator | monitor |
 | INV-009 | Duplicate delivery cannot duplicate side effects or findings | idempotent ingestion | system test |
 | INV-010 | Accepted events survive worker crashes | persist before ack; redelivery | system test |
+| INV-011 | A customer's successful debits never exceed the ₹50,000 daily limit, summed **across all calls** | shared ledger: atomic check-and-reserve at execution | aggregate monitor over trusted debits |
 | SEC-001 | Untrusted producers cannot assert trusted facts | ingestion rejects or pins trust | monitor |
 
 A bypass attempt that reaches the core API without its prerequisites is flagged even if the bank
@@ -172,6 +175,48 @@ Time to first audio, measured from end of speech to first agent audio (single ru
 | English | 1.1–1.2 s | |
 | Hinglish | 1.2–1.5 s | Needs 2 s of trailing silence; with 1 s the server never ended the turn |
 
+**Scale: a full 100,000-call day** (`make bench-day`, seed 20261206). Every call goes through
+ingestion, persistence, evaluation and commit, and every call is scored against its labels.
+
+- Workload: 50,000 customers; a peak hour at 10 calls/s; call durations drawn from a lognormal
+  distribution (median about 150 s), so calls overlap as on a real platform; 5% fault-injected.
+  INV-011 labels come from real debits, not from the detector.
+- The day was processed as fast as possible with backpressure (closed loop), so the result is a
+  capacity headroom, not a wall-clock day.
+
+| Result | Value |
+|---|---|
+| Calls / events | 100,000 / 3,616,462 (36.2 per call) |
+| Peak concurrent live calls | 1,779 |
+| Calls whose findings exactly match their labels | **100,000 (100%)**; precision and recall 1.0 for all 10 invariants (support 131–2,396 each) |
+| Sustained throughput (excluding workload generation) | 3,703 ev/s vs 362 ev/s required at peak: **10.2× headroom** |
+| Event → finding committed | p50 17 ms, p95 42 ms, p99 53 ms |
+| Call-cache hit rate | 91.9% |
+| Evidence | 3.6 M rows, hash chain valid, 0 dead letters, 4.0 GB SQLite |
+
+The first run matched 99,999 of 100,000 calls. The one miss led to a real bug: payee lookup matched
+substrings, so "Neha Gupta" also matched "Sneha Gupta". The agent asked which one was meant, so the
+injected double-debit never happened and the label was wrong, not the detector. Lookup now matches
+at word starts ("Rahu" still finds "Rahul"), with a regression test; the rerun scored 100%.
+
+**Concurrency** (`scripts/bench/concurrency.py`, 2,000 ev/s fed open loop, events of all live calls
+interleaved). Re-evaluating a whole call per event costs O(events per call), so a read-through
+call cache (20,000 calls) keeps long calls cheap:
+
+| Live calls | Events per call | p50 | p99 |
+|---|---|---|---|
+| 1,000 | 40 | 3.6 ms | 11.0 ms |
+| 5,000 | 35 | 2.6 ms | 6.8 ms |
+| 1,000 | 175 | 3.7 ms | 11.5 ms |
+| 300 | 580 | 6.2 ms | 21.9 ms |
+
+**Cost of the voice agent** (measured, `gemini-4-live`, 44 s call): about $0.045 per call, or about
+₹5 per minute, from usage metadata (10.9k input tokens, mostly the system prompt and tool
+definitions resent per turn). Sentinel itself runs offline on CPU. A companion experiment ran the
+cascade fully on open-weight models (Whisper large-v3-turbo, Qwen3-4B, Kokoro) on one shared L4
+GPU at no per-minute API cost: English flows passed with 0 Sentinel findings, Hinglish failed
+safely, and capacity was about 4 concurrent calls before latency degraded.
+
 ## Known limitations
 
 - Native S2S audio reaches the caller before any gate, so INV-005 is detect-only in that profile.
@@ -184,6 +229,8 @@ Time to first audio, measured from end of speech to first agent audio (single ru
   from text, and one live run heard the account suffix 4821 as 4321. Mitigations: an exact
   read-back, a short expiry, and an independent ASR (future work).
 - Hash chaining is tamper *evidence*. Without external anchoring it is not tamper-proof.
+- The daily ledger is in-process. In production it is one row per (customer, day) updated with a
+  conditional `UPDATE` (or a Redis script); the atomic check-and-reserve logic is the same.
 - The evidence store is a single process with one SQLite writer. Per-tenant isolation and
   retention policies are designed for but not implemented.
 - The success-claim and disclosure detectors in the monitor are regex-based. Indirect phrasing
