@@ -97,3 +97,20 @@ def test_hash_chain_detects_tampering(tb, tmp_path):
     con.commit()
     ok, _ = EvidenceStore(db).verify_chain()
     assert not ok
+
+
+def test_inv011_detected_across_calls_and_moves_on_late_evidence():
+    from datetime import timedelta
+    from tests.conftest import TraceBuilder
+    calls = []
+    for i, (amt, dt) in enumerate([(30000, 0), (15000, 3600), (10000, 7200)]):
+        t = TraceBuilder(f"call{i}")
+        t.t += timedelta(seconds=dt)
+        e = t.execute(txn=f"t{i}", cid="C9")
+        calls.append(t.events[:-1] + [e.model_copy(update={"payload": e.payload | {"amount": amt}})])
+    store = EvidenceStore()
+    run(_feed(store, calls[0] + calls[2]))                  # 30k + 10k: under the limit
+    assert "INV-011" not in {f["invariant_id"] for f in store.open_findings()}
+    run(_feed(store, calls[1]))                             # late 15k at 11:00 -> 12:00 debit crosses
+    inv = [f for f in store.open_findings() if f["invariant_id"] == "INV-011"]
+    assert [f["call_id"] for f in inv] == ["call2"]

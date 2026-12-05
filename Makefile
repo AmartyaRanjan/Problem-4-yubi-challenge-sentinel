@@ -2,7 +2,8 @@
 UV ?= uv
 SEED ?= 20261205
 
-.PHONY: run test check s2s-clips s2s audit-s2s dashboard eval-gemini docker-build docker-run clean
+
+.PHONY: run test check bench-day bench-concurrency s2s-clips s2s audit-s2s dashboard eval-gemini docker-build docker-run clean
 
 run:            ## sample evaluation end-to-end (no network, no model downloads)
 	$(UV) sync --frozen --quiet
@@ -28,6 +29,12 @@ audit-s2s:      ## audit recorded S2S calls with Sentinel
 
 dashboard:      ## evidence dashboard on http://127.0.0.1:8000 (run `make run` first)
 	SENTINEL_DB=reports/sentinel.db $(UV) run --frozen uvicorn sentinel.api.app:app --port 8000
+
+bench-day:      ## 100,000-call day: realistic overlap, scored per call (~15-20 min, ~4 GB temp disk)
+	$(UV) run --frozen python scripts/bench/day.py --calls 100000
+
+bench-concurrency: ## K concurrent interleaved calls, short and long, at 2,000 ev/s
+	$(UV) run --frozen python scripts/bench/concurrency.py 2000
 
 docker-build:
 	docker build -t sentinel:0.1 .

@@ -42,6 +42,10 @@ CREATE TABLE IF NOT EXISTS rejected_events (
 CREATE TABLE IF NOT EXISTS dead_letters (
   id INTEGER PRIMARY KEY AUTOINCREMENT, call_id TEXT, event_id TEXT, error TEXT NOT NULL,
   attempts INTEGER NOT NULL, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS effects (
+  event_id TEXT PRIMARY KEY, call_id TEXT NOT NULL, customer_id TEXT NOT NULL, day TEXT NOT NULL,
+  amount INTEGER NOT NULL, occurred_at TEXT NOT NULL, txn_id TEXT);
+CREATE INDEX IF NOT EXISTS ix_effects_cust ON effects(customer_id, day);
 CREATE TABLE IF NOT EXISTS runs (
   run_id TEXT PRIMARY KEY, kind TEXT NOT NULL, started_at TEXT NOT NULL, meta TEXT NOT NULL);
 """
@@ -80,6 +84,12 @@ class EvidenceStore:
                     new = cur.rowcount == 1
                     if new:
                         self._last_hash = h
+                        p = e.payload
+                        if (e.event_type == "tx.executed" and e.producer.trust_level == "trusted"
+                                and p.get("status") == "success" and p.get("customer_id")):
+                            self._db.execute("INSERT OR IGNORE INTO effects VALUES (?,?,?,?,?,?,?)",
+                                             (e.event_id, e.call_id, p["customer_id"], e.occurred_at.date().isoformat(),
+                                              int(p.get("amount") or 0), e.occurred_at.isoformat(), p.get("txn_id")))
                     res.append(new)
                 self._db.execute("COMMIT")
             except Exception:
@@ -118,6 +128,16 @@ class EvidenceStore:
                              (call_id, event_id, error[:2000], attempts, _now()))
 
     # ---- findings -----------------------------------------------------------------------------
+    def daily_effects(self, customer_id: str, day: str) -> list[tuple]:
+        with self._lock:
+            return self._db.execute("SELECT event_id, call_id, amount, occurred_at, txn_id FROM effects "
+                                    "WHERE customer_id=? AND day=? ORDER BY occurred_at, event_id",
+                                    (customer_id, day)).fetchall()
+
+    def customer_days(self) -> list[tuple[str, str]]:
+        with self._lock:
+            return self._db.execute("SELECT DISTINCT customer_id, day FROM effects").fetchall()
+
     def current_finding_ids(self, call_id: str, source: str | None = None) -> set[str]:
         q = ("SELECT f.finding_id, (SELECT status FROM finding_revisions r WHERE r.finding_id=f.finding_id"
              " ORDER BY r.id DESC LIMIT 1) FROM findings f WHERE f.call_id=?")

@@ -87,6 +87,7 @@ class LiveCall:
                                sinks=[lambda e: self._fh.write(e.model_dump_json() + "\n")])
         self.gw = TransactionGateway(MockBank(), self.em, clock)
         self.out_audio = bytearray()
+        self.usage: list[dict] = []
         self._t0 = time.perf_counter()
         self.cust_chunks: list[tuple[float, bytes]] = []   # (offset s, 16 kHz PCM) as sent
         self.agent_chunks: list[tuple[float, bytes]] = []  # (offset s, 24 kHz PCM) as received
@@ -118,6 +119,8 @@ class LiveCall:
             async for msg in session.receive():
                 t = self._cur
                 sc = msg.server_content
+                if msg.usage_metadata:
+                    self.usage.append(msg.usage_metadata.model_dump(exclude_none=True))
                 self._last_msg = time.perf_counter()
                 if sc:
                     if sc.input_transcription and sc.input_transcription.text:
@@ -213,7 +216,8 @@ class LiveCall:
         return {
             "scenario": self.scenario, "call_id": self.call_id, "model": self.model,
             "events_file": str(self.events_path), "bank_effects": self.gw.bank.effects,
-            "turns": [t.__dict__ for t in self.turns],
+            "turns": [t.__dict__ for t in self.turns], "usage": self.usage,
+            "session_seconds": round(time.perf_counter() - self._t0, 1),
         }
 
 

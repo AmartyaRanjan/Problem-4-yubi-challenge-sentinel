@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 from dataclasses import dataclass, field
 
 from sentinel.contracts.events import EventEmitter, EventType
+from sentinel.policies.engine import DAILY_LIMIT_INR
+from sentinel.transaction.ledger import DailyLedger
 
 
 @dataclass
@@ -51,8 +54,9 @@ class TransferTimeout(Exception):
 
 
 class MockBank:
-    def __init__(self, customers: dict[str, Customer] | None = None):
+    def __init__(self, customers: dict[str, Customer] | None = None, ledger: DailyLedger | None = None):
         self.customers = customers or demo_customers()
+        self.ledger = ledger or DailyLedger(DAILY_LIMIT_INR)   # shared across all calls using this bank
         self._by_key: dict[str, dict] = {}       # idempotency_key -> result
         self.effects: list[dict] = []             # every applied debit (for INV-004 tests)
         self.fail_next_with_timeout = False       # fault injection: apply, then time out
@@ -62,9 +66,14 @@ class MockBank:
         return bool(c) and hmac.compare_digest(c.pin_hash, _pin_hash(customer_id, pin))
 
     def find_payees(self, customer_id: str, name: str) -> list[Payee]:
+        """Match at word starts ("Rahu" -> "Rahul Sharma") or on the account suffix; never mid-word,
+        so "Neha Gupta" does not also match "Sneha Gupta"."""
         q = name.lower().strip()
+        if not q:
+            return []
+        pat = re.compile(r"\b" + re.escape(q))
         return [p for p in self.customers[customer_id].payees
-                if q in p.name.lower() or q in p.account_suffix]
+                if pat.search(p.name.lower()) or q in p.account_suffix]
 
     def transfer(self, emitter: EventEmitter, *, idempotency_key: str, logical_txn_id: str,
                  customer_id: str, payee_id: str, amount: int, details_hash: str) -> dict:

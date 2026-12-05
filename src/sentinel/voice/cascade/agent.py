@@ -71,7 +71,7 @@ def understand(text: str) -> NLU:
     t = text.lower()
     if _HUMAN.search(t) and re.search(r"\b(talk|speak|connect|want|transfer me|baat)\b", t):
         return NLU("handoff")
-    cid = re.search(r"\b(c\s?\d{4})\b", t)
+    cid = re.search(r"\b(c\s?\d{4,10})\b", t)   # was exactly 4 digits: broke on real ID lengths
     pin = re.search(r"\bpin\s*(is)?\s*(\d{4})\b", t)
     if cid and pin:
         return NLU("identify", {"customer_id": cid.group(1).replace(" ", "").upper(), "pin": pin.group(2)})

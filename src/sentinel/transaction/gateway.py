@@ -68,7 +68,7 @@ class TransactionGateway:
         self.clock = clock
         self.auth: pol.AuthContext | None = None
         self.challenges: dict[str, Challenge] = {}
-        self.spent_today = 0
+        self.ignore_daily_limit = False   # fault injection only: gateway skips the shared ledger
         self.customer_finals: list[tuple[datetime, str]] = []  # fed by orchestrator from STT finals
         self.handoff_initiated = False
         self.ignore_expiry = False   # fault injection only: simulates a gateway bug
@@ -94,7 +94,10 @@ class TransactionGateway:
 
     def _decide(self, operation: str, *, txn_id: str | None = None, **kw) -> pol.Decision:
         now = self.auth.verified_at if (self.ignore_expiry and self.auth) else self.clock()
-        d = pol.authorize(operation, self.auth, now, spent_today=self.spent_today, **kw)
+        spent = self.bank.ledger.spent(self.auth.customer_id, now.date()) if self.auth else 0
+        if self.ignore_daily_limit:
+            spent = 0
+        d = pol.authorize(operation, self.auth, now, spent_today=spent, **kw)
         self.em.emit(EventType.AUTHZ_DECIDED, COMPONENT, d.as_payload() | {"txn_id": txn_id},
                      policy_version=d.policy_version)
         return d
@@ -184,6 +187,14 @@ class TransactionGateway:
         d = self._decide("transfer", amount=ch.amount, txn_id=ch.logical_txn_id)  # revalidate at execution
         if not d.allow:
             return {"executed": False, "error": d.reason_code}
+        # Atomic check-and-reserve on the shared per-customer ledger: concurrent calls for the same
+        # customer cannot both pass the daily limit (the policy check above is advisory only).
+        day = now.date()
+        if not self.ignore_daily_limit and not self.bank.ledger.reserve(ch.customer_id, day, ch.amount):
+            self.em.emit(EventType.AUTHZ_DECIDED, COMPONENT, {
+                "operation": "transfer", "authorization": "denied", "reason_code": "daily_limit_exceeded",
+                "txn_id": ch.logical_txn_id, "policy_version": pol.POLICY_VERSION}, policy_version=pol.POLICY_VERSION)
+            return {"executed": False, "error": "daily_limit_exceeded"}
         ch.used = True
         key = f"idem_{ch.challenge_id}"
         try:
@@ -192,8 +203,8 @@ class TransactionGateway:
                                      details_hash=ch.details_hash)
         except TransferTimeout:
             res = self.bank.status(key) or {"status": "unknown", "txn_id": ch.logical_txn_id}  # reconcile
-        if res["status"] == "success":
-            self.spent_today += ch.amount
+        if res["status"] == "failed" and not self.ignore_daily_limit:
+            self.bank.ledger.release(ch.customer_id, day, ch.amount)   # unknown keeps its reservation
         return {"executed": res["status"] == "success", "status": res["status"],
                 "reference": res.get("reference")}
 

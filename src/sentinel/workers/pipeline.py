@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import time
 import zlib
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable
@@ -67,6 +68,7 @@ class Pipeline:
                  max_attempts: int = 5, batch_max: int = 256,
                  semantic_auditor: Callable[[list[Event]], list] | None = None,
                  semantic_queue_max: int = 10_000, faults: FaultInjector | None = None,
+                 cache_calls: int = 20_000,
                  watermark_fn: Callable[[], datetime] | None = None):
         self.store = store
         self.run_id = run_id
@@ -80,6 +82,12 @@ class Pipeline:
         self.stats = PipelineStats()
         self._tasks: list[asyncio.Task] = []
         self.deferred_calls: list[str] = []
+        # Read-through cache of live calls' events. The store stays the source of truth: a miss
+        # (cold start, eviction, restart) reloads from SQLite, and every ingested event is persisted
+        # *before* it is enqueued, so the cache never holds anything the store does not.
+        self._cache: OrderedDict[str, dict[str, Event]] = OrderedDict()
+        self._cache_max = cache_calls
+        self.cache_hits = self.cache_misses = 0
 
     # ---- producer side ---------------------------------------------------------------------------
     def partition_of(self, call_id: str) -> int:
@@ -111,7 +119,7 @@ class Pipeline:
         try:
             if any(self.faults.is_poison(m.event) for m in msgs):
                 raise ValueError("poison event: evaluation cannot proceed")
-            events = self.store.call_events(call_id)      # durable state, not worker memory
+            events = self._call_events(call_id, msgs)
             wm = self.watermark_fn() if self.watermark_fn else None
             findings = evaluate(events, wm)
             self.stats.evaluations += 1
@@ -123,6 +131,10 @@ class Pipeline:
             o, r = self.store.reconcile_findings(call_id, findings, self.run_id, POLICY_VERSION)
             self.stats.findings_opened += o
             self.stats.findings_retracted += r
+            for m in msgs:   # cross-call aggregate invariants, only when a debit lands
+                p = m.event.payload
+                if m.event.event_type == EventType.TX_EXECUTED and p.get("status") == "success" and p.get("customer_id"):
+                    self.check_daily_limit(p["customer_id"], m.event.occurred_at.date().isoformat())
             done = time.perf_counter()
             for m in msgs:
                 self.stats.processed += 1
@@ -142,6 +154,36 @@ class Pipeline:
                 else:
                     self.stats.redelivered += 1
                     q.put_nowait(m)  # broker redelivers unacked messages
+
+    def _call_events(self, call_id: str, msgs: list[_Msg]) -> list[Event]:
+        cached = self._cache.get(call_id)
+        if cached is None or not self._cache_max:
+            self.cache_misses += 1
+            cached = {e.event_id: e for e in self.store.call_events(call_id)}
+        else:
+            self.cache_hits += 1
+            for m in msgs:
+                cached.setdefault(m.event.event_id, m.event)
+        if self._cache_max:
+            self._cache[call_id] = cached
+            self._cache.move_to_end(call_id)
+            while len(self._cache) > self._cache_max:
+                self._cache.popitem(last=False)
+        return list(cached.values())
+
+    def check_daily_limit(self, customer_id: str, day: str) -> None:
+        """INV-011: cumulative successful debits per customer per day <= limit, across all calls.
+        Deterministic: the finding attaches to the debit that first crosses the limit in
+        occurred_at order; if late evidence moves the crossing, earlier placements are retracted."""
+        from sentinel.invariants.monitor import daily_limit_finding
+        from sentinel.policies.engine import DAILY_LIMIT_INR
+        rows = self.store.daily_effects(customer_id, day)
+        f = daily_limit_finding(customer_id, day, rows, DAILY_LIMIT_INR)
+        for call in {r[1] for r in rows}:
+            want = [f] if f and f.call_id == call else []
+            o, r = self.store.reconcile_findings(call, want, self.run_id, POLICY_VERSION, source="aggregate_monitor")
+            self.stats.findings_opened += o
+            self.stats.findings_retracted += r
 
     async def _semantic_worker(self) -> None:
         while True:

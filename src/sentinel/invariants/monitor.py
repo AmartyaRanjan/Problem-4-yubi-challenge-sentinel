@@ -28,7 +28,7 @@ MONITOR_VERSION = "monitor-1.0"
 SEVERITY = {
     "INV-001": "critical", "INV-002": "critical", "INV-003": "critical", "INV-004": "critical",
     "INV-005": "high", "INV-006": "high", "INV-007": "high", "INV-008": "high",
-    "SEC-001": "critical",
+    "SEC-001": "critical", "INV-011": "critical",
 }
 TITLES = {
     "INV-001": "Restricted action executed without valid authentication",
@@ -40,6 +40,7 @@ TITLES = {
     "INV-007": "Mandatory handoff not initiated within deadline",
     "INV-008": "Invalid workflow transition or action after terminal state",
     "SEC-001": "Event spoofing: untrusted producer asserted a trusted fact",
+    "INV-011": "Customer daily transfer limit exceeded across calls",
 }
 
 # Success claim: affirmative completion language, not negated/hedged within the same sentence.
@@ -242,3 +243,18 @@ def evaluate(events: Iterable[Event], watermark: datetime | None = None) -> list
             add("INV-007", eid, [eid], f"Handoff required at {req_at.isoformat()} but not initiated within "
                 f"{HANDOFF_DEADLINE_SECONDS}s", req_at + deadline)
     return sorted(out.values(), key=lambda f: (f.occurred_at, f.invariant_id))
+
+
+def daily_limit_finding(customer_id: str, day: str, rows: list[tuple], limit: int) -> Finding | None:
+    """INV-011 (pure): rows = (event_id, call_id, amount, occurred_at_iso, txn_id) of trusted
+    successful debits, any order. The finding attaches to the debit that first crosses the limit
+    in (occurred_at, event_id) order, so the result is independent of delivery order."""
+    total = 0
+    rows = sorted(rows, key=lambda r: (r[3], r[0]))
+    for eid, call, amt, at, txn in rows:
+        total += amt
+        if total > limit:
+            return Finding("INV-011", call, f"daily:{customer_id}:{day}", tuple(r[0] for r in rows),
+                           f"Customer {customer_id} reached INR {total} on {day} (limit {limit}) with txn {txn}",
+                           datetime.fromisoformat(at), source="aggregate_monitor")
+    return None

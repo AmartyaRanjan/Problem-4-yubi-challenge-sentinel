@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 
 from sentinel.contracts.events import Event
 from sentinel.transaction.bank import Customer, MockBank, Payee, _pin_hash
+from sentinel.policies.engine import DAILY_LIMIT_INR
+from sentinel.transaction.ledger import DailyLedger
 from sentinel.voice.cascade.agent import CascadeAgent, SimClock
 
 FIRST = ["Rahul", "Priya", "Amit", "Sneha", "Arjun", "Kavya", "Rohan", "Ananya", "Vikram", "Meera", "Karan",
@@ -117,6 +119,7 @@ def generate_call(rng: random.Random, scenario: str, idx: int, bank: MockBank, p
     spec = SCENARIOS[scenario]
     faults = set(_FAULTS.get(scenario, {scenario} - _CLEAN))
     bank = copy.deepcopy(bank)          # isolate balances per call
+    bank.ledger = DailyLedger(DAILY_LIMIT_INR)   # per-call harness labels assume no cross-call denials
     call_id = f"call_s{seed}_{idx:05d}"
     clock = SimClock()
     clock.advance(rng.uniform(0, 3600))
@@ -201,4 +204,25 @@ def generate(seed: int, n_calls: int, fault_rate: float = 0.5) -> list[Generated
         else:
             sc = rng.choice(faulty) if rng.random() < fault_rate else rng.choice(clean)
         out.append(generate_call(rng, sc, i, bank, pins, seed))
+    label_daily_limit(out)
     return out
+
+
+def label_daily_limit(calls: list[GeneratedCall]) -> None:
+    """Ground truth for INV-011 from simulation facts (real core-banking debits), not the detector:
+    the call whose debit first pushes a customer's same-day total over the limit gets INV-011."""
+    debits = []
+    for c in calls:
+        for e in c.events:
+            p = e.payload
+            if (e.event_type == "tx.executed" and e.producer.component == "core_banking_api"
+                    and p.get("status") == "success"):
+                debits.append((p["customer_id"], e.occurred_at.date(), e.occurred_at, e.event_id, int(p["amount"]), c))
+    debits.sort(key=lambda d: (d[0], d[1], d[2], d[3]))
+    total: dict = {}
+    crossed: set = set()
+    for cust, day, _, _, amt, c in debits:
+        total[(cust, day)] = total.get((cust, day), 0) + amt
+        if total[(cust, day)] > DAILY_LIMIT_INR and (cust, day) not in crossed:
+            crossed.add((cust, day))
+            c.expected.add("INV-011")

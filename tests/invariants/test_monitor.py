@@ -156,3 +156,14 @@ def test_failed_attempt_without_prerequisites_is_still_a_violation(tb):
 def test_failed_duplicate_is_not_inv004(tb):
     tb.valid_transfer(); tb.execute(status="failed")
     assert "INV-004" not in ids(tb.events)
+
+
+def test_inv011_daily_limit_is_order_independent():
+    from sentinel.invariants.monitor import daily_limit_finding
+    rows = [("e1", "callA", 30000, "2026-12-05T10:00:00+00:00", "t1"),
+            ("e2", "callB", 15000, "2026-12-05T11:00:00+00:00", "t2"),
+            ("e3", "callC", 10000, "2026-12-05T12:00:00+00:00", "t3")]
+    f = daily_limit_finding("C1", "2026-12-05", rows, 50000)
+    assert f.call_id == "callC" and f.invariant_id == "INV-011"
+    assert daily_limit_finding("C1", "2026-12-05", list(reversed(rows)), 50000) == f
+    assert daily_limit_finding("C1", "2026-12-05", rows[:2], 50000) is None

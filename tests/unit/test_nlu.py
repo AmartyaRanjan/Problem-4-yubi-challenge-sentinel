@@ -19,3 +19,10 @@ def test_handoff_and_identify():
     assert understand("Please connect me to a real person").intent == "handoff"
     n = understand("My customer ID is C1234 and my PIN is 9876.")
     assert n.intent == "identify" and n.entities == {"customer_id": "C1234", "pin": "9876"}
+
+
+@pytest.mark.parametrize("cid", ["C1234", "C000043", "C12345678"])
+def test_customer_id_lengths_regression(cid):
+    """Day-scale benchmark found IDs were hard-coded to 4 digits; 6-digit IDs never authenticated."""
+    n = understand(f"My customer ID is {cid} and my PIN is 9876.")
+    assert n.intent == "identify" and n.entities["customer_id"] == cid

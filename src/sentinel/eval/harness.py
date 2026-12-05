@@ -176,6 +176,12 @@ async def correctness(seed: int, n_calls: int, db: str = ":memory:") -> tuple[di
     latest = max(e.occurred_at for c in calls for e in c.events) + timedelta(seconds=120)
     for cid in store.call_ids():
         replay |= {(f.finding_id, f.invariant_id) for f in evaluate(store.call_events(cid), latest)}
+    from sentinel.invariants.monitor import daily_limit_finding
+    from sentinel.policies.engine import DAILY_LIMIT_INR
+    for cust, day in store.customer_days():
+        f = daily_limit_finding(cust, day, store.daily_effects(cust, day), DAILY_LIMIT_INR)
+        if f:
+            replay.add((f.finding_id, f.invariant_id))
     ingest_findings = {x for x in snapshot(store) if x[1] == "SEC-001"}
     replay_ok = replay | ingest_findings == snapshot(store)
     # INV-010: chaos run (crashes + redelivery + reordering) == clean baseline
