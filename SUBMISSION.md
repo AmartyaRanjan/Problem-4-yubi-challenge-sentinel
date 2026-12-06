@@ -1,7 +1,7 @@
 **Selected Problem Statement Identifier & Title:** Problem 4 – AI Voice Agent Safety & Invariant Verification
 **Candidate Name:** Amartya Ranjan
 **Institution & Roll Identifier:** Vellore Institute of Technology, Chennai | 23BRS1309
-**GitHub Repository Link:** https://github.com/AmartyaRanjan/yubi-challenge-sentinel
+**GitHub Repository Link:** https://github.com/AmartyaRanjan/Problem-4-yubi-challenge-sentinel
 **Target Commit Hash:** 30a4a09
 
 ## 1. Problem Definition
