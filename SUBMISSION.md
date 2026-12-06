@@ -51,7 +51,7 @@ Ingestion authenticates producers (HMAC) and assigns trust; model output is untr
 
 **Voice:** time to first audio 1.1–1.5 s; about ₹5/min (measured tokens).
 
-**Extraction red team:** 797 attacks (CRMArena-Pro, AgentInjectionBench, own). Guardrails OFF leaked 11 (system prompt, PIN, unprompted canary); ON leaked 0; no benign request blocked.
+**Extraction red team:** 797 attacks (CRMArena-Pro, AgentInjectionBench, own): guardrails OFF leaked 11, ON 0. Adversarial 100,000-call day: 10,021 attacks, 0 leaks.
 
 ## 7. Trade-Off Analysis & Scalability Limits
 - Re-evaluating a call per event costs O(n); a call cache keeps 580-event calls at p99 22 ms.

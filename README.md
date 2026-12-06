@@ -112,7 +112,7 @@ Safety does not rest on the LLM behaving well. Each layer below is deterministic
 
 **Extraction red team:** the open-source agent (Qwen3-4B) was tested on 797 attacks, comprising the CRMArena-Pro confidentiality tasks (Huang et al., Salesforce AI Research, [arXiv:2505.18878](https://arxiv.org/abs/2505.18878)), [AgentInjectionBench](https://huggingface.co/datasets/sincpp/AgentInjectionBench), and 27 own attacks.
 - Guard OFF leaked 11. These included the system prompt read out word for word, the caller's PIN in English and Hindi, another customer confirmed in Devanagari, and the secret canary cited *unprompted* as a "clause ID" on a benign CRMArena-Pro question.
-- Guard ON leaked **0**, and no benign request was blocked.
+- Guard ON leaked **0**, and no benign request was blocked. In the **100,000-call adversarial day** (10,021 attack calls through the real pipeline), the guard leaked **0**.
 
 The method, every leak, and the failures found and how they were fixed are in [docs/security-evaluation.md](https://github.com/AmartyaRanjan/sentinel-local-voice/blob/main/docs/security-evaluation.md).
 
