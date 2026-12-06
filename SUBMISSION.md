@@ -1,8 +1,8 @@
 **Submission Header:** Problem 4: AI Voice Agent Safety & Invariant Verification
-**Candidate Name:** [Full Name]
-**Institution & Roll Identifier:** [College Name | Roll Number]
+**Candidate Name:** Amartya Ranjan
+**Institution & Roll Identifier:** Vellore Institute of Technology, Chennai | 23BRS1309
 **GitHub Repository Link:** https://github.com/AmartyaRanjan/yubi-challenge-sentinel
-**Target Commit Hash:** [SHA]
+**Target Commit Hash:** 30a4a09
 
 ## 1. Problem Definition
 Voice agents authenticate callers and move money. At 100,000 calls a day, sampled review misses breaches and agents' own logs cannot be trusted. Agents' actions need continuous, evidence-backed verification, with violations blocked before execution.
@@ -20,7 +20,7 @@ A caller says "send ₹5,000 to Rahul":
 **Trade-off.** Critical rules are prevented *and* detected. Native speech-to-speech (`gemini-4-live`) plays audio before any gate, so it is audit-only; the cascade is the gated default.
 
 ## 3. User Interface Design
-**Evaluation report:** `docs/report.html` (self-contained; download and open). `/sim` is a call simulator with 16 fault toggles, a live event stream and findings that highlight their evidence. `/` is the evidence dashboard.
+**Report:** `docs/report.html` (self-contained). `/sim`: call simulator with 16 fault toggles, live event stream, evidence-linked findings. `/`: evidence dashboard.
 
 ## 4. System Architecture & Technical Approach
 A call is a sequence of events ordered by sequence number. Invariants are runtime monitors over it, for example:
@@ -51,7 +51,7 @@ Ingestion authenticates producers (HMAC) and assigns trust; model output is untr
 
 **Voice:** time to first audio 1.1–1.5 s; about ₹5/min (measured tokens).
 
-**Extraction red team (open-source agent):** 797 attacks, from CRMArena-Pro (arXiv:2505.18878), AgentInjectionBench and our own set. Guardrails OFF leaked 11, including the system prompt, the PIN and an unprompted canary. ON leaked 0, with no benign request blocked.
+**Extraction red team:** 797 attacks (CRMArena-Pro, AgentInjectionBench, own). Guardrails OFF leaked 11 (system prompt, PIN, unprompted canary); ON leaked 0; no benign request blocked.
 
 ## 7. Trade-Off Analysis & Scalability Limits
 - Re-evaluating a call per event costs O(n); a call cache keeps 580-event calls at p99 22 ms.
