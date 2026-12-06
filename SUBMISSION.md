@@ -51,6 +51,8 @@ Ingestion authenticates producers (HMAC) and assigns trust; model output is untr
 
 **Voice:** time to first audio 1.1–1.5 s; about ₹5/min (measured tokens).
 
+**Extraction red team (open-source agent):** 797 attacks, from CRMArena-Pro (arXiv:2505.18878), AgentInjectionBench and our own set. Guardrails OFF leaked 11, including the system prompt, the PIN and an unprompted canary. ON leaked 0, with no benign request blocked.
+
 ## 7. Trade-Off Analysis & Scalability Limits
 - Re-evaluating a call per event costs O(n); a call cache keeps 580-event calls at p99 22 ms.
 - SQLite means zero operations overhead but a single writer.
@@ -59,7 +61,7 @@ Ingestion authenticates producers (HMAC) and assigns trust; model output is untr
 **Beyond 10×,** the shared event loop and SQLite writer dominate. Remediation: one process per partition, Redis Streams or Kafka when needed, Postgres, a shared ledger row per customer-day.
 
 ## 8. AI Assistance Audit Log
-**Tools:** Claude Code (Claude Opus 5.5) for design, code and tests; Gemini for voice and audit. Full log: `docs/ai-assistance-log.md` (7 entries).
+**Tools:** Claude Code (Claude Opus 5.5) for design, code and tests; Gemini for voice and audit. Full log: `docs/ai-assistance-log.md` (9 entries).
 
 **Flaws found and fixed:**
 1. **The gateway forwarded `txn_id` into `authorize()`**; the TypeError was swallowed as "bad arguments", blocking every transfer. Diagnosed from the event log; arguments are now validated against the signature first.

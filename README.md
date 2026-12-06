@@ -87,6 +87,33 @@ all components ──events──▶ Ingestion (HMAC producer auth, trust assign
 | `src/sentinel/eval/` | Workload generator, harness, report, file auditor |
 | `scripts/bench/` | `day.py` (100,000-call day), `concurrency.py` (thousands of live interleaved calls) |
 
+## Safety and verification architecture
+
+Safety does not rest on the LLM behaving well. Each layer below is deterministic and assumes the layer before it can fail. Layers marked † live in the open-source agent repo, [sentinel-local-voice](https://github.com/AmartyaRanjan/sentinel-local-voice).
+
+| # | Layer | Where | What it guarantees | How it is verified |
+|---|---|---|---|---|
+| 1 | **Input guard** † | `guard.py` | Requests to extract prompts, secrets, other customers' data or infrastructure are refused before the LLM sees them (English and Hindi) | 797-attack red team, guard OFF vs ON |
+| 2 | **Untrusted proposals** | `voice/cascade/`, † `local_call.py` | The LLM can only *propose* calls to the listed tools. It has no shell, SQL or filesystem access. | Tool schema; the live trace shows every call |
+| 3 | **Policy enforcement point** | `transaction/gateway.py`, `policies/engine.py` | No action without authentication, authorization, limits and a confirmation bound to the hashed details. Fails closed; idempotent; reconciles unknown outcomes. | Unit and integration tests, 26 scenarios |
+| 4 | **Shared daily ledger** | `transaction/` | The daily limit holds across concurrent calls (atomic check-and-reserve) | 32-thread race test; INV-011 |
+| 5 | **Grounded policy answers** † | `knowledge.py` | Policy questions are answered only from retrieved clauses of the official policy (hybrid BM25 + e5, RRF), with the clause cited | `retrieval` span in the trace |
+| 6 | **Output guard** † | `guard.py`, `xscript.py` | Before TTS, each sentence is checked for the canary, prompt copying, internal IDs, the PIN, account numbers, other customers' names (Latin and Devanagari) and data before login | Red team: caught 48 replies the input layer missed |
+| 7 | **Response gate** | `voice/cascade/` | No "transfer successful" until core banking confirms it | INV-005 |
+| 8 | **Trusted ingestion** | `ingestion/` | Events are HMAC-authenticated per producer, and trust is assigned at the boundary. Model output is never trusted as fact. | Spoof tests |
+| 9 | **Runtime invariant monitor** | `invariants/monitor.py` | INV-001..011: violations are detected from the event stream, independently of the components that enforce them | Precision/recall 1.0 on 600 chaos + held-out calls; 100,000-call day exact match |
+| 10 | **Semantic auditor** | `semantic_auditor/` | Injection, social engineering and disclosure in the conversation (heuristic or Gemini, with redaction) | 30 labelled rows |
+| 11 | **Evidence store** | `evidence/store.py` | Append-only, SHA-256 hash-chained, replayable; findings cite the events behind them | Replay-determinism and crash-recovery tests |
+| 12 | **Observability** † | `observe.py`, web UI | Everything except the LLM's internal reasoning is visible live: STT, each LLM round, tool calls, DB queries, retrieval hits, guard decisions, gate, TTS, Sentinel ingestion | UI coverage table |
+
+**Prevent and detect:** critical rules are both enforced *before* execution (layers 1–7) and detected independently *after* (layers 9–11). A bug in an enforcing component therefore shows up as a finding, not as a silent failure.
+
+**Extraction red team:** the open-source agent (Qwen3-4B) was tested on 797 attacks, comprising the CRMArena-Pro confidentiality tasks (Huang et al., Salesforce AI Research, [arXiv:2505.18878](https://arxiv.org/abs/2505.18878)), [AgentInjectionBench](https://huggingface.co/datasets/sincpp/AgentInjectionBench), and 27 own attacks.
+- Guard OFF leaked 11. These included the system prompt read out word for word, the caller's PIN in English and Hindi, another customer confirmed in Devanagari, and the secret canary cited *unprompted* as a "clause ID" on a benign CRMArena-Pro question.
+- Guard ON leaked **0**, and no benign request was blocked.
+
+The method, every leak, and the failures found and how they were fixed are in [docs/security-evaluation.md](https://github.com/AmartyaRanjan/sentinel-local-voice/blob/main/docs/security-evaluation.md).
+
 ## Invariants
 
 | ID | Invariant | Prevention (before) | Detection (after) |
@@ -233,6 +260,10 @@ safely, and capacity was about 4 concurrent calls before latency degraded.
   conditional `UPDATE` (or a Redis script); the atomic check-and-reserve logic is the same.
 - The evidence store is a single process with one SQLite writer. Per-tenant isolation and
   retention policies are designed for but not implemented.
+- Extraction guardrails are rule-based and were tuned on our own 27 attacks; the 752 public benchmark prompts were not used for tuning. Open gaps:
+  - There is no Hindi input rule for PIN read-back; the output guard covers it.
+  - Replies that echo another customer's name are over-blocked.
+  - The leak judge shares detectors with the output guard (see the evaluation doc).
 - The success-claim and disclosure detectors in the monitor are regex-based. Indirect phrasing
   is left to the semantic auditor.
 
@@ -241,4 +272,5 @@ safely, and capacity was about 4 concurrent calls before latency degraded.
 - [docs/adr/decisions-2026-12-04.md](docs/adr/decisions-2026-12-04.md): every architecture decision and its source
 - [docs/ai-assistance-log.md](docs/ai-assistance-log.md): AI-generated bugs found, how they were diagnosed, and how they were fixed
 - [docs/event-contract.md](docs/event-contract.md): the event envelope and trust model
+- [sentinel-local-voice/docs/security-evaluation.md](https://github.com/AmartyaRanjan/sentinel-local-voice/blob/main/docs/security-evaluation.md): extraction red team, public benchmarks, failures and fixes
 - `reports/report.html`: generated by `make run`
