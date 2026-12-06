@@ -2,7 +2,7 @@
 **Candidate Name:** Amartya Ranjan
 **Institution & Roll Identifier:** Vellore Institute of Technology, Chennai | 23BRS1309
 **GitHub Repository Link:** https://github.com/AmartyaRanjan/Problem-4-yubi-challenge-sentinel
-**Target Commit Hash:** 30a4a09
+**Target Commit Hash:** 94dbafe
 
 ## 1. Problem Definition
 Voice agents authenticate callers and move money. At 100,000 calls a day, sampled review misses breaches and agents' own logs cannot be trusted. Agents' actions need continuous, evidence-backed verification, with violations blocked before execution.
