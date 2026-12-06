@@ -20,7 +20,7 @@ A caller says "send ₹5,000 to Rahul":
 **Trade-off.** Critical rules are prevented *and* detected. Native speech-to-speech (`gemini-4-live`) plays audio before any gate, so it is audit-only; the cascade is the gated default.
 
 ## 3. User Interface Design
-`/sim` is a call simulator with 16 fault toggles, a live event stream and findings that highlight their evidence. `/` is the evidence dashboard.
+**Evaluation report:** `docs/report.html` (self-contained; download and open). `/sim` is a call simulator with 16 fault toggles, a live event stream and findings that highlight their evidence. `/` is the evidence dashboard.
 
 ## 4. System Architecture & Technical Approach
 A call is a sequence of events ordered by sequence number. Invariants are runtime monitors over it, for example:

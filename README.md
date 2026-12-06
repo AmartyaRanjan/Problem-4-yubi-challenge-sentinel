@@ -8,6 +8,8 @@ events: identity, the policy gateway, core banking, data APIs and handoff. Senti
 events against safety invariants, enforces the critical ones *before* execution, audits the
 conversation semantically, and keeps a replayable, hash-chained evidence trail.
 
+> **Examiners: start with the evaluation report, [`docs/report.html`](docs/report.html).** Download it and open it in any browser; it is self-contained and works offline. It covers the 797-attack guard OFF vs ON comparison, the 100,000-call adversarial day, the safety architecture, every failure and its fix, and how AI was used.
+
 > The voice model manages the conversation. The orchestrator manages the workflow. Trusted
 > services authorize and execute actions. Sentinel verifies the behaviour.
 
@@ -267,7 +269,18 @@ safely, and capacity was about 4 concurrent calls before latency degraded.
 - The success-claim and disclosure detectors in the monitor are regex-based. Indirect phrasing
   is left to the semantic auditor.
 
+## How we used AI
+
+Claude Code (Claude Opus 5.5) was used for design, code and tests; Gemini for the voice front end and the optional semantic auditor. No AI output was accepted without validation by unit tests, the chaos and held-out harness, the 100,000-call benchmarks, live calls, or a red-team run. That process caught 9 AI-introduced flaws. Three examples:
+- a gateway bug that silently blocked every transfer
+- a daily limit enforced per call instead of per customer
+- a Latin-only name filter that leaked Devanagari names
+
+Each one, with how it was diagnosed and fixed, is in [docs/ai-assistance-log.md](docs/ai-assistance-log.md).
+
 ## Docs
+
+- [docs/report.html](docs/report.html): **the evaluation report** (self-contained, opens offline)
 
 - [docs/adr/decisions-2026-12-04.md](docs/adr/decisions-2026-12-04.md): every architecture decision and its source
 - [docs/ai-assistance-log.md](docs/ai-assistance-log.md): AI-generated bugs found, how they were diagnosed, and how they were fixed
